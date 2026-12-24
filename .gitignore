@@ -1,7 +1,6 @@
-# Private source data (keep out of repo)
-data/templates/*.csv
-
-data/derived/*.json
+# Local private source data and generated outputs
+data/
+dist/
 
 # Local tooling
 node_modules/

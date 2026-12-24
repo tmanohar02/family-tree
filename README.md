@@ -1,47 +1,52 @@
-# Family Tree Architecture
+# Family Tree
 
-This project has two data paths:
-- `Read/visualize` path for the public GitHub Pages app.
-- `Edit/apply` path through Cloudflare Worker to a private encrypted canonical store.
+A minimal, passphrase-gated, view-only family tree viewer hosted on GitHub Pages.
 
-## System Diagram
+## Architecture
 
 ```mermaid
 flowchart LR
-  U[User Browser] -->|HTTPS GET| GH[GitHub Pages<br/>local-csv-demo/index.html]
-  GH -->|HTTPS GET| ENC[data.enc.<version>.json<br/>Encrypted payload]
-  ENC -->|Base64 decode salt/iv/data| U
-  U -->|PBKDF2 + AES-GCM decrypt<br/>with passphrase| TREE[Decrypted family JSON in memory]
-  TREE --> CHART[family-chart render]
-
-  U -->|HTTPS POST /api/changes/propose| W[Cloudflare Worker]
-  U -->|HTTPS POST /api/changes/preview| W
-  U -->|HTTPS POST /api/changes/apply| W
-  W -->|HTTPS API call| OAI[OpenAI API]
-
-  W -->|HTTPS GitHub API read| PR[Private repo: family-tree-data]
-  PR -->|canonical.enc.json| W
-  W -->|Base64 decode iv/data + AES-GCM decrypt<br/>with DATA_KEY_B64| CSV[people.csv + relationships.csv in memory]
-  CSV -->|parse/decode CSV rows| OPS[Apply validated operations]
-  OPS -->|stringify/encode CSV text| CSV2[updated CSV text]
-  CSV2 -->|AES-GCM encrypt + Base64 encode iv/data| CANON[canonical.enc.json]
-  W -->|HTTPS GitHub API commit| PR
-
-  PR -.optional publish trigger.-> PUB[Publish pipeline]
-  PUB -->|csv-to-family-chart + encrypt-family-data| ENC
+  DATA["Private repo: family-tree-data<br/>people.csv + relationships.csv"] -->|"GitHub Actions checkout"| BUILD["scripts/build-site.mjs<br/>validate + transform + AES-GCM encrypt"]
+  BUILD -->|"actions/deploy-pages"| PAGES["GitHub Pages<br/>index.html + data.enc.json"]
+  PAGES -->|"HTTPS GET"| BROWSER["Browser<br/>PBKDF2 + AES-GCM decrypt in memory"]
+  BROWSER --> CHART["family-chart render"]
 ```
 
-## Where Security + Encoding Happen
+- **Canonical data** lives as plain CSVs (`people.csv`, `relationships.csv`) in the private `tmanohar02/family-tree-data` repository so edits are easy for you or an agent with clean git diffs.
+- **Public site** (`site/index.html`) is a static view-only page deployed to GitHub Pages alongside `data.enc.json` (encrypted with PBKDF2-SHA256 + AES-GCM-256). Anyone opening the URL must enter the passphrase to decrypt the tree in memory.
 
-- In flight:
-  - Browser ↔ GitHub Pages: HTTPS (TLS).
-  - Browser ↔ Worker: HTTPS (TLS) + `Authorization: Bearer <API_TOKEN>` for mutating endpoints.
-  - Worker ↔ GitHub/OpenAI: HTTPS (TLS).
+## Repository Layout
 
-- At rest:
-  - Private canonical store: `canonical.enc.json` is AES-GCM encrypted (key: `DATA_KEY_B64` in Worker secrets).
-  - Public visualization payload: `data.enc.<version>.json` is AES-GCM encrypted with passphrase-derived key (PBKDF2).
+- `site/index.html` — view-only family tree viewer (`d3@7.9.0` + `family-chart@0.9.0`)
+- `scripts/csv-to-family-chart.mjs` — parses, validates, and transforms CSVs into `family-chart` JSON
+- `scripts/validate-data.mjs` — standalone CSV integrity checker
+- `scripts/encrypt-family-data.mjs` — PBKDF2 + AES-GCM-256 encryption helper
+- `scripts/build-site.mjs` — builds `dist/index.html` and `dist/data.enc.json` in one step
+- `.github/workflows/publish.yml` — builds and deploys to GitHub Pages
 
-- Encode/decode:
-  - Encrypted binary fields (`salt`, `iv`, `ciphertext`) are Base64-encoded in JSON envelopes.
-  - CSV is decoded (parse) to row objects in memory, then encoded (stringify) back to CSV before commit.
+## Local Usage
+
+```bash
+# 1. Validate canonical CSVs
+node scripts/validate-data.mjs --data-dir ../family-tree-data
+
+# 2. Build the encrypted site into dist/
+FAMILY_TREE_PASSPHRASE="your-passphrase" \
+  node scripts/build-site.mjs --data-dir ../family-tree-data --out-dir dist
+
+# 3. Preview locally
+python3 -m http.server 8000 --directory dist
+```
+
+Optional environment variables / flags:
+- `MAIN_PERSON_ID` or `--main-id <id>` (defaults to `P0004`)
+- `FAMILY_TREE_PASSPHRASE` (recommended over passing a passphrase on the command line)
+
+## GitHub Actions Deployment Setup
+
+1. In **Settings → Pages** for `tmanohar02/family-tree`, set **Build and deployment → Source** to **GitHub Actions**.
+2. In **Settings → Secrets and variables → Actions** for `tmanohar02/family-tree`, add two repository secrets:
+   - `FAMILY_TREE_PASSPHRASE` — passphrase used to encrypt `data.enc.json` (and entered in the browser to unlock).
+   - `DATA_REPO_TOKEN` — fine-grained personal access token with read-only **Contents** permission on `tmanohar02/family-tree-data`.
+3. Optionally set a repository variable `MAIN_PERSON_ID` (defaults to `P0004`).
+4. Trigger **Actions → Publish Family Tree → Run workflow** (or configure `family-tree-data` to send a `repository_dispatch` event `data-updated` on push to `main`).

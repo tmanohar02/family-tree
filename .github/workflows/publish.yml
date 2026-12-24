@@ -1,0 +1,65 @@
+name: Publish Family Tree
+
+on:
+  workflow_dispatch:
+  repository_dispatch:
+    types: [data-updated]
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'scripts/**'
+      - '.github/workflows/publish.yml'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout viewer repository
+        uses: actions/checkout@v4
+
+      - name: Checkout private family data
+        uses: actions/checkout@v4
+        with:
+          repository: tmanohar02/family-tree-data
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          path: data
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build encrypted site
+        env:
+          FAMILY_TREE_PASSPHRASE: ${{ secrets.FAMILY_TREE_PASSPHRASE }}
+          MAIN_PERSON_ID: ${{ vars.MAIN_PERSON_ID || 'P0004' }}
+        run: node scripts/build-site.mjs --data-dir data --out-dir dist
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
